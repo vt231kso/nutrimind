@@ -59,3 +59,33 @@ export function calculateTargetNutrition(params: NutritionParams): CalculatedNut
     targetCarbs,
   };
 }
+export interface MacrosPer100g {
+  calories: number;
+  proteins: number;
+  fats: number;
+  carbs: number;
+}
+
+export interface CalculatedMacros {
+  calories: number;
+  proteins: number;
+  fats: number;
+  carbs: number;
+}
+
+/**
+ * Перераховує БЖВ та калорії з розрахунку на 100 грамів під вказану вагу порції
+ */
+export function calculatePortionNutrition(
+  base: MacrosPer100g,
+  weightGrams: number
+): CalculatedMacros {
+  const factor = weightGrams / 100;
+
+  return {
+    calories: Math.round(base.calories * factor),
+    proteins: Number((base.proteins * factor).toFixed(1)),
+    fats: Number((base.fats * factor).toFixed(1)),
+    carbs: Number((base.carbs * factor).toFixed(1)),
+  };
+}

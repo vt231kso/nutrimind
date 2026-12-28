@@ -7,6 +7,13 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+enum MealType {
+  BREAKFAST
+  LUNCH
+  DINNER
+  SNACK
+}
+
 model User {
   id            String    @id @default(uuid())
   name          String?
@@ -101,11 +108,16 @@ model Recipe {
   difficultyLevel String?
   isAiGenerated   Boolean  @default(false)
   isPublic        Boolean  @default(true)
-  authorId        String
+  authorId        String?
   createdAt       DateTime @default(now())
 
+  caloriesPer100g Float @default(0)
+  proteinsPer100g Float @default(0)
+  fatsPer100g     Float @default(0)
+  carbsPer100g    Float @default(0)
+
   // Зв'язки
-  author       User               @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  author       User?              @relation(fields: [authorId], references: [id], onDelete: Cascade)
   ingredients  RecipeIngredient[]
   steps        RecipeStep[]
   ratings      RecipeRating[]
@@ -138,7 +150,7 @@ model MealLog {
   id            String   @id @default(uuid())
   userId        String
   date          DateTime
-  mealType      String
+  mealType      MealType
   totalCalories Float    @default(0)
 
   // Зв'язки
