@@ -1,5 +1,7 @@
 "use server";
 
+import { isValidDateString, kyivDayRange, todayKyiv } from "@/lib/date";
+
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
@@ -18,10 +20,7 @@ export interface AddFoodParams {
   recipeId?: string;
   date?: string;
 }
-function parseLocalDate(dateStr: string): Date {
-  const [year, month, day] = dateStr.split("-").map(Number);
-  return new Date(year, month - 1, day);
-}
+
 export async function addFoodItem(data: AddFoodParams) {
   try {
     const session = await getServerSession(authOptions);
@@ -38,23 +37,15 @@ export async function addFoodItem(data: AddFoodParams) {
       return { error: "Користувача не знайдено" };
     }
 
-    const targetDate = data.date ? parseLocalDate(data.date) : new Date();
-
-    // 3. Встановлюємо діапазон для обраного дня
-    const startOfDay = new Date(targetDate);
-    startOfDay.setHours(0, 0, 0, 0);
-
-    const endOfDay = new Date(targetDate);
-    endOfDay.setHours(23, 59, 59, 999);
+    // Календарна дата за Києвом (на Vercel сервер працює в UTC)
+    const dateStr = isValidDateString(data.date) ? data.date : todayKyiv();
+    const { start, end } = kyivDayRange(dateStr);
 
     let mealLog = await prisma.mealLog.findFirst({
       where: {
         userId: user.id,
         mealType: data.mealType,
-        date: {
-          gte: startOfDay,
-          lte: endOfDay,
-        },
+        date: { gte: start, lt: end },
       },
     });
 
@@ -63,7 +54,7 @@ export async function addFoodItem(data: AddFoodParams) {
         data: {
           userId: user.id,
           mealType: data.mealType,
-          date: startOfDay,
+          date: start,
           totalCalories: 0,
         },
       });

@@ -4,22 +4,13 @@ import { prisma } from "@/lib/prisma";
 import { redirect } from "next/navigation";
 import { MealList } from "@/components/addfood/MealList";
 import { DateSelector } from "@/components/addfood/DateSelector";
+import { isValidDateString, kyivDayRange, todayKyiv } from "@/lib/date";
 
 interface DashboardProps {
   searchParams: Promise<{ date?: string }>;
 }
 
-function parseLocalDate(dateStr: string): Date {
-  const [year, month, day] = dateStr.split("-").map(Number);
-  return new Date(year, month - 1, day);
-}
 
-function formatLocalDate(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
 
 export default async function DashboardPage({ searchParams }: DashboardProps) {
   const session = await getServerSession(authOptions);
@@ -46,23 +37,15 @@ export default async function DashboardPage({ searchParams }: DashboardProps) {
 
   const resolvedParams = await searchParams;
   const dateQuery = resolvedParams.date;
-  const targetDate = dateQuery ? parseLocalDate(dateQuery) : new Date();
 
-  const startOfDay = new Date(targetDate);
-  startOfDay.setHours(0, 0, 0, 0);
-
-  const endOfDay = new Date(targetDate);
-  endOfDay.setHours(23, 59, 59, 999);
-
-  const dateStringForSelector = formatLocalDate(startOfDay);
+  // Обрана дата або сьогодні — за київським часом
+  const dateStringForSelector = isValidDateString(dateQuery) ? dateQuery : todayKyiv();
+  const { start, end } = kyivDayRange(dateStringForSelector);
 
   const mealLogs = await prisma.mealLog.findMany({
     where: {
       userId: user.id,
-      date: {
-        gte: startOfDay,
-        lte: endOfDay,
-      },
+      date: { gte: start, lt: end },
     },
     include: {
       items: true,
