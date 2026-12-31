@@ -3,6 +3,8 @@
 import { prisma } from "@/lib/prisma";
 import { fetchOpenFoodProducts, fetchProductByBarcode } from "@/lib/openfood";
 import { fetchFatSecretProducts } from "@/lib/fatsecret";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
 
 export async function searchProducts(query: string) {
   const cleanQuery = query?.trim() || "";
@@ -75,6 +77,10 @@ export interface CreateProductParams {
 }
 
 export async function createProduct(data: CreateProductParams) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) {
+    return { error: "Ви не авторизовані" };
+  }
   const cleanName = data.name?.trim() || "";
   const cleanBarcode = data.barcode?.trim() || null;
 
