@@ -27,10 +27,13 @@ export async function searchProducts(query: string) {
     });
 
     // 2. Паралельний пошук у зовнішніх API
-    const [offProducts, fsProducts] = await Promise.all([
+    // allSettled: збій одного сервісу не скасовує результати іншого
+    const [offResult, fsResult] = await Promise.allSettled([
       fetchOpenFoodProducts(cleanQuery),
       fetchFatSecretProducts(cleanQuery),
     ]);
+    const offProducts = offResult.status === "fulfilled" ? offResult.value : [];
+    const fsProducts = fsResult.status === "fulfilled" ? fsResult.value : [];
 
     // 3. Об'єднання без дублікатів
     const existingNames = new Set(localProducts.map((p) => p.name.toLowerCase()));

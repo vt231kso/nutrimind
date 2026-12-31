@@ -36,6 +36,7 @@ async function getAccessToken(): Promise<string | null> {
       },
       body: "grant_type=client_credentials&scope=basic",
       cache: "no-store",
+      signal: AbortSignal.timeout(3000),
     });
 
     if (!res.ok) {
@@ -61,6 +62,19 @@ function parseNutrient(desc: string, key: string): number {
   return isNaN(val) ? 0 : val;
 }
 
+/**
+ * Визначає множник для перерахунку КБЖВ на 100 г за початком опису FatSecret.
+ * "Per 100g - ..." → 1; "Per 250g - ..." → 0.4;
+ * "Per 1 medium - ..." → null (вага порції невідома, перерахувати неможливо).
+ * Для мілілітрів приймаємо густину ≈ 1 г/мл.
+ */
+function per100gFactor(desc: string): number | null {
+  const match = desc.match(/^\s*(?:Per|На)\s+(\d+(?:[.,]\d+)?)\s*(g|ml|г|мл)(?=\s|-|$)/i);
+  if (!match) return null;
+  const amount = parseFloat(match[1].replace(",", "."));
+  return amount > 0 ? 100 / amount : null;
+}
+
 export async function fetchFatSecretProducts(query: string): Promise<ExternalProduct[]> {
   if (!query || query.trim().length < 2) return [];
 
@@ -76,6 +90,7 @@ export async function fetchFatSecretProducts(query: string): Promise<ExternalPro
       method: "GET",
       headers: { Authorization: `Bearer ${token}` },
       cache: "no-store",
+      signal: AbortSignal.timeout(3000),
     });
 
     if (!res.ok) return [];
@@ -89,6 +104,9 @@ export async function fetchFatSecretProducts(query: string): Promise<ExternalPro
 
     for (const item of foodList) {
       const desc = item.food_description || "";
+      // Опис може бути «на порцію» — перераховуємо на 100 г або пропускаємо продукт
+      const factor = per100gFactor(desc);
+      if (factor === null) continue;
 
       const cals =
         parseNutrient(desc, "Calories") ||
@@ -115,10 +133,10 @@ export async function fetchFatSecretProducts(query: string): Promise<ExternalPro
         results.push({
           id: `fs-${item.food_id}`,
           name: fullName.trim(),
-          caloriesPer100g: Math.round(cals * 10) / 10,
-          proteinsPer100g: Math.round(proteins * 10) / 10,
-          fatsPer100g: Math.round(fats * 10) / 10,
-          carbsPer100g: Math.round(carbs * 10) / 10,
+          caloriesPer100g: Math.round(cals * factor * 10) / 10,
+          proteinsPer100g: Math.round(proteins * factor * 10) / 10,
+          fatsPer100g: Math.round(fats * factor * 10) / 10,
+          carbsPer100g: Math.round(carbs * factor * 10) / 10,
           isExternal: true,
         });
       }

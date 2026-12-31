@@ -100,6 +100,7 @@ export async function fetchProductByBarcode(barcode: string): Promise<ExternalPr
         "User-Agent": "NutriMind - Web - Version 1.0",
       },
       cache: "no-store",
+      signal: AbortSignal.timeout(4000)
     });
 
     if (!res.ok) return null;
