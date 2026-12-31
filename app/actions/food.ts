@@ -8,6 +8,12 @@ import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 import { MealType } from "@prisma/client";
 
+/** Повертає id поточного користувача із сесії або null, якщо він не авторизований. */
+async function getCurrentUserId(): Promise<string | null> {
+  const session = await getServerSession(authOptions);
+  return session?.user?.id ?? null;
+}
+
 export interface AddFoodParams {
   mealType: MealType;
   customName: string;
@@ -91,11 +97,12 @@ export async function addFoodItem(data: AddFoodParams) {
 // 1. Видалення продукту зі щоденника
 export async function deleteFoodItem(itemId: string) {
   try {
-    const session = await getServerSession(authOptions);
-    if (!session?.user?.email) return { error: "Ви не авторизовані" };
+    const userId = await getCurrentUserId();
+    if (!userId) return { error: "Ви не авторизовані" };
 
-    const item = await prisma.mealLogItem.findUnique({
-      where: { id: itemId },
+    // Шукаємо елемент лише серед прийомів їжі поточного користувача
+    const item = await prisma.mealLogItem.findFirst({
+      where: { id: itemId, mealLog: { userId } },
     });
 
     if (!item) return { error: "Елемент не знайдено" };
@@ -144,11 +151,12 @@ export interface UpdateFoodParams {
 
 export async function updateFoodItem(data: UpdateFoodParams) {
   try {
-    const session = await getServerSession(authOptions);
-    if (!session?.user?.email) return { error: "Ви не авторизовані" };
+    const userId = await getCurrentUserId();
+    if (!userId) return { error: "Ви не авторизовані" };
 
-    const oldItem = await prisma.mealLogItem.findUnique({
-      where: { id: data.itemId },
+    // Редагувати можна лише елементи власних прийомів їжі
+    const oldItem = await prisma.mealLogItem.findFirst({
+      where: { id: data.itemId, mealLog: { userId } },
     });
 
     if (!oldItem) return { error: "Елемент не знайдено" };
