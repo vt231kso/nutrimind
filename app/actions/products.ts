@@ -6,6 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { Prisma } from "@prisma/client";
 import { fetchOpenFoodProducts, fetchProductByBarcode } from "@/lib/openfood";
 import { fetchFatSecretProducts } from "@/lib/fatsecret";
+import { visibleProducts } from "@/lib/visibility";
 
 /** Повертає id поточного користувача із сесії або null. */
 async function getCurrentUserId(): Promise<string | null> {
@@ -13,15 +14,6 @@ async function getCurrentUserId(): Promise<string | null> {
   return session?.user?.id ?? null;
 }
 
-/**
- * Умова видимості продуктів:
- * загальний каталог бачать усі, власні продукти — лише автор.
- */
-function visibleProducts(userId: string | null): Prisma.ProductWhereInput {
-  return userId
-    ? { OR: [{ isCustom: false }, { createdById: userId }] }
-    : { isCustom: false };
-}
 
 export async function searchProducts(query: string) {
   const cleanQuery = query?.trim() || "";

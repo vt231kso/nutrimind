@@ -1,12 +1,14 @@
 "use server";
 
-import { isValidDateString, kyivDayRange, todayKyiv } from "@/lib/date";
-
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 import { MealType } from "@prisma/client";
+import { isValidDateString, kyivDayRange, todayKyiv } from "@/lib/date";
+import { calculatePortionNutrition } from "@/lib/nutrition";
+import { visibleProducts } from "@/lib/visibility";
+import { addFoodSchema, updateFoodSchema, firstError, MAX_MEAL_CALORIES } from "@/lib/schemas";
 
 /** Повертає id поточного користувача із сесії або null, якщо він не авторизований. */
 async function getCurrentUserId(): Promise<string | null> {
@@ -16,75 +18,75 @@ async function getCurrentUserId(): Promise<string | null> {
 
 export interface AddFoodParams {
   mealType: MealType;
-  customName: string;
+  productId: string;
   weightGrams: number;
-  calories: number;
-  proteins: number;
-  fats: number;
-  carbs: number;
-  productId?: string;
-  recipeId?: string;
   date?: string;
 }
 
+/** Додає продукт у щоденник. КБЖВ порції розраховує сервер за даними продукту з БД. */
 export async function addFoodItem(data: AddFoodParams) {
   try {
-    const session = await getServerSession(authOptions);
+    const userId = await getCurrentUserId();
+    if (!userId) return { error: "Ви не авторизовані" };
 
-    if (!session?.user?.email) {
-      return { error: "Ви не авторизовані" };
-    }
+    // 1. Валідація вхідних даних
+    const parsed = addFoodSchema.safeParse(data);
+    if (!parsed.success) return { error: firstError(parsed.error) };
+    const { mealType, productId, weightGrams, date } = parsed.data;
 
-    const user = await prisma.user.findUnique({
-      where: { email: session.user.email },
+    // 2. Продукт беремо з БД (лише доступний цьому користувачу)
+    const product = await prisma.product.findFirst({
+      where: { AND: [visibleProducts(userId), { id: productId }] },
     });
+    if (!product) return { error: "Продукт не знайдено" };
 
-    if (!user) {
-      return { error: "Користувача не знайдено" };
-    }
+    // 3. Розрахунок КБЖВ порції на сервері
+    const portion = calculatePortionNutrition(
+      {
+        calories: product.caloriesPer100g,
+        proteins: product.proteinsPer100g,
+        fats: product.fatsPer100g,
+        carbs: product.carbsPer100g,
+      },
+      weightGrams
+    );
 
-    // Календарна дата за Києвом (на Vercel сервер працює в UTC)
-    const dateStr = isValidDateString(data.date) ? data.date : todayKyiv();
+    // 4. Календарна дата за Києвом (на Vercel сервер працює в UTC)
+    const dateStr = isValidDateString(date) ? date : todayKyiv();
     const { start, end } = kyivDayRange(dateStr);
 
     let mealLog = await prisma.mealLog.findFirst({
-      where: {
-        userId: user.id,
-        mealType: data.mealType,
-        date: { gte: start, lt: end },
-      },
+      where: { userId, mealType, date: { gte: start, lt: end } },
     });
+
+    // 5. Ліміт калорійності одного прийому їжі
+    const currentTotal = mealLog?.totalCalories ?? 0;
+    if (currentTotal + portion.calories > MAX_MEAL_CALORIES) {
+      return { error: `Перевищено ліміт ${MAX_MEAL_CALORIES} ккал для одного прийому їжі` };
+    }
 
     if (!mealLog) {
       mealLog = await prisma.mealLog.create({
-        data: {
-          userId: user.id,
-          mealType: data.mealType,
-          date: start,
-          totalCalories: 0,
-        },
+        data: { userId, mealType, date: start, totalCalories: 0 },
       });
     }
 
     await prisma.mealLogItem.create({
       data: {
         mealLogId: mealLog.id,
-        productId: data.productId || null,
-        recipeId: data.recipeId || null,
-        customName: data.customName,
-        weightGrams: data.weightGrams,
-        calculatedCalories: data.calories,
-        calculatedProteins: data.proteins,
-        calculatedFats: data.fats,
-        calculatedCarbs: data.carbs,
+        productId: product.id,
+        customName: product.name,
+        weightGrams,
+        calculatedCalories: portion.calories,
+        calculatedProteins: portion.proteins,
+        calculatedFats: portion.fats,
+        calculatedCarbs: portion.carbs,
       },
     });
 
     await prisma.mealLog.update({
       where: { id: mealLog.id },
-      data: {
-        totalCalories: { increment: data.calories },
-      },
+      data: { totalCalories: { increment: portion.calories } },
     });
 
     revalidatePath("/dashboard");
@@ -94,7 +96,8 @@ export async function addFoodItem(data: AddFoodParams) {
     return { error: "Не вдалося зберегти продукт" };
   }
 }
-// 1. Видалення продукту зі щоденника
+
+/** Видаляє позицію зі щоденника (лише власну). */
 export async function deleteFoodItem(itemId: string) {
   try {
     const userId = await getCurrentUserId();
@@ -107,28 +110,19 @@ export async function deleteFoodItem(itemId: string) {
 
     if (!item) return { error: "Елемент не знайдено" };
 
-    // 1. Видаляємо сам елемент
-    await prisma.mealLogItem.delete({
-      where: { id: itemId },
-    });
+    await prisma.mealLogItem.delete({ where: { id: itemId } });
 
-    // 2. Перевіряємо, чи залишилися ще якісь продукти в цьому прийомі їжі
     const remainingItemsCount = await prisma.mealLogItem.count({
       where: { mealLogId: item.mealLogId },
     });
 
     if (remainingItemsCount === 0) {
-      // Якщо це був останній продукт — видаляємо весь MealLog
-      await prisma.mealLog.delete({
-        where: { id: item.mealLogId },
-      });
+      // Якщо це був останній продукт — видаляємо весь прийом їжі
+      await prisma.mealLog.delete({ where: { id: item.mealLogId } });
     } else {
-      // Якщо там ще є продукти — просто оновлюємо суму калорій
       await prisma.mealLog.update({
         where: { id: item.mealLogId },
-        data: {
-          totalCalories: { decrement: item.calculatedCalories },
-        },
+        data: { totalCalories: { decrement: item.calculatedCalories } },
       });
     }
 
@@ -139,48 +133,53 @@ export async function deleteFoodItem(itemId: string) {
     return { error: "Не вдалося видалити елемент" };
   }
 }
-// 2. Редагування порції елемента
+
 export interface UpdateFoodParams {
   itemId: string;
   weightGrams: number;
-  calories: number;
-  proteins: number;
-  fats: number;
-  carbs: number;
+  per100g: { calories: number; proteins: number; fats: number; carbs: number };
 }
 
+/** Редагує вагу та КБЖВ позиції (лише власної). Розрахунок порції — на сервері. */
 export async function updateFoodItem(data: UpdateFoodParams) {
   try {
     const userId = await getCurrentUserId();
     if (!userId) return { error: "Ви не авторизовані" };
 
+    const parsed = updateFoodSchema.safeParse(data);
+    if (!parsed.success) return { error: firstError(parsed.error) };
+    const { itemId, weightGrams, per100g } = parsed.data;
+
     // Редагувати можна лише елементи власних прийомів їжі
     const oldItem = await prisma.mealLogItem.findFirst({
-      where: { id: data.itemId, mealLog: { userId } },
+      where: { id: itemId, mealLog: { userId } },
+      include: { mealLog: true },
     });
 
     if (!oldItem) return { error: "Елемент не знайдено" };
 
-    // Обчислюємо різницю в калоріях для оновлення загальної суми
-    const calorieDiff = data.calories - oldItem.calculatedCalories;
+    const portion = calculatePortionNutrition(per100g, weightGrams);
+
+    // Нова сума прийому їжі: прибираємо стару позицію, додаємо нову
+    const newTotal = oldItem.mealLog.totalCalories - oldItem.calculatedCalories + portion.calories;
+    if (newTotal > MAX_MEAL_CALORIES) {
+      return { error: `Перевищено ліміт ${MAX_MEAL_CALORIES} ккал для одного прийому їжі` };
+    }
 
     await prisma.mealLogItem.update({
-      where: { id: data.itemId },
+      where: { id: itemId },
       data: {
-        weightGrams: data.weightGrams,
-        calculatedCalories: data.calories,
-        calculatedProteins: data.proteins,
-        calculatedFats: data.fats,
-        calculatedCarbs: data.carbs,
+        weightGrams,
+        calculatedCalories: portion.calories,
+        calculatedProteins: portion.proteins,
+        calculatedFats: portion.fats,
+        calculatedCarbs: portion.carbs,
       },
     });
 
-    // Коригуємо загальні калорії прийому їжі
     await prisma.mealLog.update({
       where: { id: oldItem.mealLogId },
-      data: {
-        totalCalories: { increment: calorieDiff },
-      },
+      data: { totalCalories: newTotal },
     });
 
     revalidatePath("/dashboard");

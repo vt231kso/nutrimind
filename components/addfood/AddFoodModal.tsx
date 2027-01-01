@@ -121,14 +121,18 @@ export function AddFoodModal({
       productId = created.product.id;
     }
 
-    // 4. Додаємо запис прийому їжі в щоденник
+    // 4. Додаємо запис у щоденник (КБЖВ порції рахує сервер)
+    if (!productId) {
+      setError("Оберіть продукт або введіть його дані");
+      setLoading(false);
+      return;
+    }
+
     const res = await addFoodItem({
       mealType,
       productId,
-      customName: searchQuery,
       weightGrams: numWeight,
       date: selectedDate,
-      ...calculated,
     });
 
     setLoading(false);

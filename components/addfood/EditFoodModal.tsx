@@ -60,7 +60,7 @@ export function EditFoodModal({ isOpen, onClose, item }: EditFoodModalProps) {
     const res = await updateFoodItem({
       itemId: item.id,
       weightGrams: numWeight,
-      ...calculated,
+      per100g: parsedBase,
     });
 
     setLoading(false);
