@@ -1,33 +1,50 @@
 "use server";
 
-import { prisma } from "@/lib/prisma";
-import { fetchOpenFoodProducts, fetchProductByBarcode } from "@/lib/openfood";
-import { fetchFatSecretProducts } from "@/lib/fatsecret";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { Prisma } from "@prisma/client";
+import { fetchOpenFoodProducts, fetchProductByBarcode } from "@/lib/openfood";
+import { fetchFatSecretProducts } from "@/lib/fatsecret";
+
+/** Повертає id поточного користувача із сесії або null. */
+async function getCurrentUserId(): Promise<string | null> {
+  const session = await getServerSession(authOptions);
+  return session?.user?.id ?? null;
+}
+
+/**
+ * Умова видимості продуктів:
+ * загальний каталог бачать усі, власні продукти — лише автор.
+ */
+function visibleProducts(userId: string | null): Prisma.ProductWhereInput {
+  return userId
+    ? { OR: [{ isCustom: false }, { createdById: userId }] }
+    : { isCustom: false };
+}
 
 export async function searchProducts(query: string) {
   const cleanQuery = query?.trim() || "";
+  const userId = await getCurrentUserId();
+  const visible = visibleProducts(userId);
 
   // Перевірка мінімальної та максимальної довжини
   if (cleanQuery.length < 2 || cleanQuery.length > 100) {
-    return await prisma.product.findMany({ take: 5 });
+    return await prisma.product.findMany({ where: visible, take: 5 });
   }
 
+  const localWhere: Prisma.ProductWhereInput = {
+    AND: [visible, { name: { contains: cleanQuery, mode: "insensitive" } }],
+  };
+
   try {
-    // 1. Пошук у локальній БД
+    // 1. Пошук у локальній БД (загальний каталог + власні продукти користувача)
     const localProducts = await prisma.product.findMany({
-      where: {
-        name: {
-          contains: cleanQuery,
-          mode: "insensitive",
-        },
-      },
+      where: localWhere,
       take: 10,
     });
 
-    // 2. Паралельний пошук у зовнішніх API
-    // allSettled: збій одного сервісу не скасовує результати іншого
+    // 2. Паралельний пошук у зовнішніх API; збій одного не скасовує результати іншого
     const [offResult, fsResult] = await Promise.allSettled([
       fetchOpenFoodProducts(cleanQuery),
       fetchFatSecretProducts(cleanQuery),
@@ -39,15 +56,7 @@ export async function searchProducts(query: string) {
     const existingNames = new Set(localProducts.map((p) => p.name.toLowerCase()));
     const combined = [...localProducts];
 
-    for (const ext of offProducts) {
-      const lowerName = ext.name.toLowerCase();
-      if (!existingNames.has(lowerName)) {
-        combined.push(ext as any);
-        existingNames.add(lowerName);
-      }
-    }
-
-    for (const ext of fsProducts) {
+    for (const ext of [...offProducts, ...fsProducts]) {
       const lowerName = ext.name.toLowerCase();
       if (!existingNames.has(lowerName)) {
         combined.push(ext as any);
@@ -58,15 +67,7 @@ export async function searchProducts(query: string) {
     return combined.slice(0, 15);
   } catch (error) {
     console.error("Помилка searchProducts:", error);
-    return await prisma.product.findMany({
-      where: {
-        name: {
-          contains: cleanQuery,
-          mode: "insensitive",
-        },
-      },
-      take: 10,
-    });
+    return await prisma.product.findMany({ where: localWhere, take: 10 });
   }
 }
 
@@ -79,11 +80,16 @@ export interface CreateProductParams {
   barcode?: string;
 }
 
+/**
+ * Створює ВЛАСНИЙ продукт поточного користувача (isCustom = true).
+ * До загального каталогу продукт може перевести лише адміністратор.
+ */
 export async function createProduct(data: CreateProductParams) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.id) {
+  const userId = await getCurrentUserId();
+  if (!userId) {
     return { error: "Ви не авторизовані" };
   }
+
   const cleanName = data.name?.trim() || "";
   const cleanBarcode = data.barcode?.trim() || null;
 
@@ -111,12 +117,17 @@ export async function createProduct(data: CreateProductParams) {
   }
 
   try {
-    // 3. Перевірка на дублікат у БД перед створенням
+    // 3. Шукаємо дублікат лише серед продуктів, які бачить цей користувач
     const existing = await prisma.product.findFirst({
       where: {
-        OR: [
-          { name: { equals: cleanName, mode: "insensitive" } },
-          ...(cleanBarcode ? [{ barcode: cleanBarcode }] : []),
+        AND: [
+          visibleProducts(userId),
+          {
+            OR: [
+              { name: { equals: cleanName, mode: "insensitive" } },
+              ...(cleanBarcode ? [{ barcode: cleanBarcode }] : []),
+            ],
+          },
         ],
       },
     });
@@ -125,7 +136,7 @@ export async function createProduct(data: CreateProductParams) {
       return { product: existing };
     }
 
-    // 4. Запис нового продукту
+    // 4. Створюємо власний продукт користувача
     const newProduct = await prisma.product.create({
       data: {
         name: cleanName,
@@ -134,6 +145,8 @@ export async function createProduct(data: CreateProductParams) {
         fatsPer100g: Math.round(fats * 10) / 10,
         carbsPer100g: Math.round(carbs * 10) / 10,
         barcode: cleanBarcode,
+        isCustom: true,
+        createdById: userId,
       },
     });
 
@@ -153,9 +166,11 @@ export async function searchByBarcode(barcode: string) {
   }
 
   try {
-    // 1. Пошук у власній локальній БД
+    const userId = await getCurrentUserId();
+
+    // 1. Пошук у локальній БД серед видимих користувачу продуктів
     const localProduct = await prisma.product.findFirst({
-      where: { barcode: cleanBarcode },
+      where: { AND: [visibleProducts(userId), { barcode: cleanBarcode }] },
     });
 
     if (localProduct) {
@@ -163,8 +178,7 @@ export async function searchByBarcode(barcode: string) {
     }
 
     // 2. Пошук в OpenFoodFacts
-    const externalProduct = await fetchProductByBarcode(cleanBarcode);
-    return externalProduct;
+    return await fetchProductByBarcode(cleanBarcode);
   } catch (error) {
     console.error("Помилка searchByBarcode:", error);
     return null;

@@ -57,6 +57,7 @@ model User {
   recipeComments RecipeComment[]
   recipeLikes    RecipeLike[]
   aiUsages       AiUsage[]
+  customProducts Product[]
 }
 
 model Account {
@@ -93,11 +94,19 @@ model Product {
   proteinsPer100g Float
   fatsPer100g     Float
   carbsPer100g    Float
-  barcode         String? @unique
+  barcode         String?
+
+  // Власні продукти: бачить лише автор; загальний каталог: isCustom = false
+  isCustom    Boolean @default(false)
+  createdById String?
+  createdBy   User?   @relation(fields: [createdById], references: [id], onDelete: SetNull)
 
   // Зв'язки
   recipeIngredients RecipeIngredient[]
   mealLogItems      MealLogItem[]
+
+  @@index([barcode])
+  @@index([createdById])
 }
 
 model Recipe {
